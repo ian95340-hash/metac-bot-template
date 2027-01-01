@@ -2,6 +2,11 @@ name: Forecast on new AI tournament questions
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '17,47 * * * *'
+
+permissions:
+  contents: read
 
 # Add concurrency group to prevent parallel runs
 concurrency:
@@ -13,7 +18,7 @@ concurrency:
 jobs:
   forecast_job:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 40
     steps: # sets up the steps that will be run in order
       # setup repository with all necessary dependencies - keep as is
       - name: Check out repository
@@ -29,7 +34,22 @@ jobs:
         run: uv sync --locked
       - name: Run bot
         run: |
-          uv run python main.py
+          set +e
+          log="$RUNNER_TEMP/competition-private.log"
+          trap 'rm -f "$log"' EXIT
+          uv run python main.py --mode tournament --publish > "$log" 2>&1
+          result=$?
+          # Only aggregate counts; never expose unreleased tournament predictions.
+          grep -E '^(Competition batch: [0-9]+ selected; [0-9]+ submitted; [0-9]+ failed\.|Free quota insufficient; no forecast submitted\.)        # this reads the environment variables from the github repository.
+        # Store under Settings --> Secrets and variables --> Actions
+        env:
+          METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }} # replace this with the name of the variable under which you stored your own Metaculus token
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+ "$log" || true
+          if [ "$result" -ne 0 ]; then
+            echo "Competition run failed or had incomplete submissions; details withheld."
+          fi
+          exit "$result"
         # this reads the environment variables from the github repository.
         # Store under Settings --> Secrets and variables --> Actions
         env:
