@@ -40,7 +40,7 @@ jobs:
           uv run python main.py --mode tournament --publish > "$log" 2>&1
           result=$?
           # Only aggregate counts; never expose unreleased tournament predictions.
-          grep -E '^(Competition batch: [0-9]+ selected; [0-9]+ submitted; [0-9]+ failed\.|Free quota insufficient; no forecast submitted\.)$' "$log" || true
+          grep -E '^(Competition lookup: [0-9]+ of [0-9]+ succeeded\.|Competition batch: [0-9]+ selected; [0-9]+ submitted; [0-9]+ failed\.|Free quota insufficient; no forecast submitted\.)$' "$log" || true
           if [ "$result" -ne 0 ]; then
             echo "Competition run failed or had incomplete submissions; details withheld."
           fi
