@@ -1,6 +1,9 @@
 import argparse
 import asyncio
 import logging
+import json
+import os
+from urllib.request import Request, urlopen
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -725,6 +728,48 @@ class SpringTemplateBot2027(ForecastBot):
         )
 
 
+# Conservative per-run budget; the API enforces the daily account quota as well.
+def free_request_budget() -> int:
+    request = Request(
+        "https://openrouter.ai/api/v1/key",
+        headers={"Authorization": "Bearer " + os.environ["OPENROUTER_API_KEY"]},
+    )
+    with urlopen(request, timeout=20) as response:
+        data = json.load(response)["data"]
+    if data.get("limit") != 0:
+        raise RuntimeError("Refusing production run: zero-dollar API key cap not confirmed.")
+    remaining = data["free_model_daily_requests"]["remaining"]
+    if not isinstance(remaining, int) or isinstance(remaining, bool):
+        raise RuntimeError("Free model quota could not be verified.")
+    return max(0, remaining)
+
+
+def select_competition_questions(client: MetaculusClient, now: datetime):
+    # Only the approved Spring season and current MiniBench, no main-site questions.
+    # The spring event begins Jan 25; this pilot stops after May 1 UTC.
+    if now >= datetime(2027, 5, 2, tzinfo=timezone.utc):
+        return []
+    tournament_ids = ["minibench"]
+    if now >= datetime(2027, 1, 25, tzinfo=timezone.utc):
+        tournament_ids.append("spring-futureeval-2027")
+    by_id = {}
+    for tournament_id in tournament_ids:
+        try:
+            questions = client.get_all_open_questions_from_tournament(tournament_id)
+        except Exception as exc:
+            logger.warning("Tournament lookup failed: %s (%s)", tournament_id, type(exc).__name__)
+            continue
+        for question in questions:
+            if (
+                question.already_forecasted is False
+                and question.id_of_question is not None
+                and question.close_time is not None
+                and question.close_time > now
+            ):
+                by_id[question.id_of_question] = question
+    return sorted(by_id.values(), key=lambda question: question.close_time)
+
+
 if __name__ == "__main__":
     logging.basicConfig(
         level=logging.INFO,
@@ -741,14 +786,17 @@ if __name__ == "__main__":
     )
     parser.add_argument("--test-post-id", type=int, default=None,
                         help="Limit a dry-run test to one Metaculus post.")
+    parser.add_argument("--publish", action="store_true", help="Enable tournament-only submission.")
     args = parser.parse_args()
+    if args.publish and args.mode != "tournament":
+        parser.error("--publish is restricted to the tournament mode")
     if args.test_post_id is not None and args.mode != "test_questions":
         parser.error("--test-post-id is only permitted with test_questions mode")
     run_mode: Literal["tournament", "metaculus_cup", "test_questions"] = args.mode
 
     check_environment(strict=True)
-    # Dry run until the season participation form and model validation are complete.
-    publish_to_metaculus = False
+    # Explicit opt-in only; all tests and practice modes remain dry runs.
+    publish_to_metaculus = args.publish and run_mode == "tournament"
     print_startup_banner(run_mode, will_publish=publish_to_metaculus)
 
     # Configure the bot. The `llms=` block below is commented out to use
@@ -784,17 +832,23 @@ if __name__ == "__main__":
     # summary printers below.
     client = MetaculusClient()
     if run_mode == "tournament":
-        seasonal_tournament_reports = asyncio.run(
-            template_bot.forecast_on_tournament(
-                client.CURRENT_AI_COMPETITION_ID, return_exceptions=True
-            )
+        if not publish_to_metaculus:
+            raise SystemExit("Tournament predictions require --publish; test only on the unscored testing area.")
+        remaining = free_request_budget()
+        # Reserve six calls per question to cover forecast, summary, parser and variations.
+        batch_size = min(4, remaining // 6)
+        if batch_size == 0:
+            print("Free quota insufficient; no forecast submitted.")
+            raise SystemExit(0)
+        questions = select_competition_questions(client, datetime.now(timezone.utc))[:batch_size]
+        forecast_reports = asyncio.run(
+            template_bot.forecast_questions(questions, return_exceptions=True)
         )
-        minibench_reports = asyncio.run(
-            template_bot.forecast_on_tournament(
-                client.CURRENT_MINIBENCH_ID, return_exceptions=True
-            )
-        )
-        forecast_reports = seasonal_tournament_reports + minibench_reports
+        successful = sum(not isinstance(r, BaseException) for r in forecast_reports)
+        print(f"Competition batch: {len(questions)} selected; {successful} submitted; "
+              f"{len(forecast_reports) - successful} failed.")
+        # Do not publish forecast details or research in the public repository's logs.
+        raise SystemExit(0 if successful == len(questions) else 1)
     elif run_mode == "metaculus_cup":
         # The Metaculus Cup may be uninitialized near the start of a season
         # (Jan/May/Sep). MetaculusClient.ACX_2025_TOURNAMENT = 32564 and
