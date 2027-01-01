@@ -40,12 +40,7 @@ jobs:
           uv run python main.py --mode tournament --publish > "$log" 2>&1
           result=$?
           # Only aggregate counts; never expose unreleased tournament predictions.
-          grep -E '^(Competition batch: [0-9]+ selected; [0-9]+ submitted; [0-9]+ failed\.|Free quota insufficient; no forecast submitted\.)        # this reads the environment variables from the github repository.
-        # Store under Settings --> Secrets and variables --> Actions
-        env:
-          METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }} # replace this with the name of the variable under which you stored your own Metaculus token
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
- "$log" || true
+          grep -E '^(Competition batch: [0-9]+ selected; [0-9]+ submitted; [0-9]+ failed\.|Free quota insufficient; no forecast submitted\.)$' "$log" || true
           if [ "$result" -ne 0 ]; then
             echo "Competition run failed or had incomplete submissions; details withheld."
           fi
