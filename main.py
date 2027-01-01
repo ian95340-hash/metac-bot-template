@@ -753,12 +753,14 @@ def select_competition_questions(client: MetaculusClient, now: datetime):
     if now >= datetime(2027, 1, 25, tzinfo=timezone.utc):
         tournament_ids.append("spring-futureeval-2027")
     by_id = {}
+    successful_lookups = 0
     for tournament_id in tournament_ids:
         try:
             questions = client.get_all_open_questions_from_tournament(tournament_id)
         except Exception as exc:
             logger.warning("Tournament lookup failed: %s (%s)", tournament_id, type(exc).__name__)
             continue
+        successful_lookups += 1
         for question in questions:
             if (
                 question.already_forecasted is False
@@ -767,6 +769,9 @@ def select_competition_questions(client: MetaculusClient, now: datetime):
                 and question.close_time > now
             ):
                 by_id[question.id_of_question] = question
+    print(f"Competition lookup: {successful_lookups} of {len(tournament_ids)} succeeded.")
+    if successful_lookups == 0:
+        raise RuntimeError("All tournament lookups failed; no forecast submitted.")
     return sorted(by_id.values(), key=lambda question: question.close_time)
 
 
